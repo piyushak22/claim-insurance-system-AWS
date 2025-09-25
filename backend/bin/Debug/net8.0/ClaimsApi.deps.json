@@ -8,6 +8,7 @@
     ".NETCoreApp,Version=v8.0": {
       "ClaimsApi/1.0.0": {
         "dependencies": {
+          "AWSSDK.S3": "3.7.301",
           "FluentValidation.AspNetCore": "11.3.1",
           "MediatR.Extensions.Microsoft.DependencyInjection": "11.1.0",
           "Microsoft.AspNetCore.OpenApi": "8.0.19",
@@ -17,6 +18,25 @@
         },
         "runtime": {
           "ClaimsApi.dll": {}
+        }
+      },
+      "AWSSDK.Core/3.7.300.5": {
+        "runtime": {
+          "lib/net8.0/AWSSDK.Core.dll": {
+            "assemblyVersion": "3.3.0.0",
+            "fileVersion": "3.7.300.5"
+          }
+        }
+      },
+      "AWSSDK.S3/3.7.301": {
+        "dependencies": {
+          "AWSSDK.Core": "3.7.300.5"
+        },
+        "runtime": {
+          "lib/net8.0/AWSSDK.S3.dll": {
+            "assemblyVersion": "3.3.0.0",
+            "fileVersion": "3.7.301.0"
+          }
         }
       },
       "FluentValidation/11.11.0": {
@@ -940,6 +960,20 @@
       "type": "project",
       "serviceable": false,
       "sha512": ""
+    },
+    "AWSSDK.Core/3.7.300.5": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-Zu/rZSMc0ky9CvfQy8O5gD1ZRpBx9mrDZtEymAlbIdalPovxfQnE7fIJZIZCB88nXGubrJ7jPYlYoPKWKLshtQ==",
+      "path": "awssdk.core/3.7.300.5",
+      "hashPath": "awssdk.core.3.7.300.5.nupkg.sha512"
+    },
+    "AWSSDK.S3/3.7.301": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-aoDjFndiGKPTgHliwRSLf9PllOSbtnu3rLzEzzUl25OiPiXCfI9Mco31O9AcJJjcsqj3oWxlTuNDhu8GL3fNJw==",
+      "path": "awssdk.s3/3.7.301",
+      "hashPath": "awssdk.s3.3.7.301.nupkg.sha512"
     },
     "FluentValidation/11.11.0": {
       "type": "package",

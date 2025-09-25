@@ -74,7 +74,21 @@ public class ClaimsController : ControllerBase
                 .ToList()
         };
 
-        return Ok(dto);
+            return Ok(new {
+                id = c.Id,
+                policyHolder = c.PolicyHolder,
+                policyNumber = c.PolicyNumber,
+                stage = c.Stage,
+                status = c.Status,
+                createdAt = c.CreatedAt,
+                closedAt = c.ClosedAt,
+                documents = c.Documents
+                    .OrderBy(d => d.Id)
+                    .Select(d => new { d.Id, d.Name, d.S3Key, d.ContentType, d.Size, d.UploadedAt }),
+                history = c.History
+                    .OrderByDescending(h => h.AtUtc)
+                    .Select(h => new { h.From, h.To, h.AtUtc, h.Note })
+                });
     }
 
     // POST /api/claims
@@ -107,30 +121,24 @@ public class ClaimsController : ControllerBase
         return CreatedAtAction(nameof(GetById), new { id = claim.Id }, created);
     }
 
-    // POST /api/claims/{id}/documents?name=...
-    [HttpPost("{id:guid}/documents")]
-    public async Task<IActionResult> AddDoc(Guid id, [FromQuery] string name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return BadRequest(new { message = "Document name required" });
+  
+    // Controllers/ClaimsController.cs  (only the Advance action shown)
 
-        await _wf.AddDocumentAsync(id, name.Trim());
-
-        // Return the updated detail DTO so the UI refreshes correctly
-        return await GetById(id);
-    }
-
-    // PATCH /api/claims/{id}/advance
     [HttpPatch("{id:guid}/advance")]
     public async Task<IActionResult> Advance(Guid id)
     {
         var (ok, reason) = await _wf.CanAdvanceAsync(id);
-        if (!ok) return BadRequest(new { message = reason });
+        if (!ok) return BadRequest(new { message = reason }); // <= shows banner in UI
 
         await _wf.AdvanceAsync(id);
 
-        // Return the updated detail DTO so the UI refreshes correctly
-        return await GetById(id);
+        // return fresh claim with related data
+        var c = await _db.Claims
+            .Include(x => x.Documents)
+            .Include(x => x.History)
+            .FirstAsync(x => x.Id == id);
+
+        return Ok(c);
     }
 
     // GET /api/claims/search?q=&stage=&page=1&pageSize=20

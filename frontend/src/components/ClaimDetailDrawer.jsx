@@ -1,153 +1,327 @@
-import { useEffect, useState } from "react";
-import { getClaim, addDoc, advance } from "../lib/api";
+// src/components/ClaimDetailDrawer.jsx
+import React, { useEffect, useRef, useState } from "react";
+import { getClaim, advance, getDocUploadUrl, confirmDocUpload } from "../lib/api";
+
+const STAGES = [
+  "InitialFiling",
+  "DocumentCollection",
+  "PreliminaryReview",
+  "Investigation",
+  "MedicalReview",
+  "DamageAssessment",
+  "FraudCheck",
+  "ApprovalOrDenial",
+  "SettlementProcessing",
+  "CaseClosure",
+];
 
 export default function ClaimDetailDrawer({ id, onClose, onChanged }) {
-  const [claim, setClaim] = useState(null);
-  const [doc, setDoc] = useState("");
-  const [error, setError] = useState("");
+  // ---- hooks (always in the same order, every render) ----
+  const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [actioning, setActioning] = useState(false); // disable buttons during actions
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
+  const [pct, setPct] = useState(0);
+  const fileRef = useRef(null);
 
-  // load when the drawer opens or id changes
+  // Load claim when id changes (DO NOT early-return before declaring hooks)
   useEffect(() => {
-    if (!id) { setClaim(null); setError(""); return; }
-    let cancelled = false;
+    setErr("");
+    setInfo("");
+    if (!id) {
+      setDetail(null);
+      if (fileRef.current) fileRef.current.value = "";
+      return;
+    }
     (async () => {
-      setLoading(true); setError("");
+      setLoading(true);
       try {
-        const data = await getClaim(id);
-        if (!cancelled) setClaim(data);
+        const d = await getClaim(id);
+        setDetail(d || null);
       } catch (e) {
-        if (!cancelled) { setError(e?.message ?? "Failed to load claim"); setClaim(null); }
+        setErr(e?.message || "Failed to load claim.");
+        setDetail(null);
       } finally {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
       }
     })();
-    return () => { cancelled = true; };
   }, [id]);
 
-  const pct = (stage) => {
-    if (!stage) return 0;
-    const list = ["initial","document","preliminary","investigation","medical","damage","fraud","approval","settlement","closure"];
-    const i = list.findIndex(k => String(stage).toLowerCase().includes(k));
-    return Math.max(0, Math.min(100, Math.round(((i + 1) / list.length) * 100)));
-  };
+  // ---- derived (no hooks; computed each render) ----
+  const stage = String(detail?.stage ?? "");
+  const docs = detail?.documents ?? [];
+  const currentIndex = Math.max(0, STAGES.indexOf(stage));
+  const needsTwoDocs = stage === "DocumentCollection" && docs.length < 2;
 
-  const onAddDoc = async () => {
-    const name = doc.trim();
-    if (!id || !name || actioning) return;
+  async function reloadDetail() {
+    if (!id) return;
+    const d = await getClaim(id);
+    setDetail(d || null);
+  }
+
+  async function onAdvance() {
+    if (!id) return;
+    setErr("");
+    setInfo("");
+    if (needsTwoDocs) {
+      setErr("Need at least 2 documents before Preliminary Review.");
+      return;
+    }
+    setBusy(true);
     try {
-      setActioning(true); setError("");
-      // backend returns updated ClaimDetailDto
-      const updated = await addDoc(id, name);
-      setClaim(updated);
-      setDoc("");
-      onChanged?.(); // refresh table/KPIs in parent
+      await advance(id);
+      await reloadDetail();
+      onChanged?.();
     } catch (e) {
-      setError(e?.message ?? "Failed to add document");
+      setErr(e?.message || "Advance failed.");
     } finally {
-      setActioning(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const onAdvance = async () => {
-    if (!id || actioning) return;
+  function putToS3WithProgress(url, file) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", url, true);
+      xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) setPct(Math.round((ev.loaded / ev.total) * 100));
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) resolve();
+        else reject(new Error(`S3 upload failed: ${xhr.status}`));
+      };
+      xhr.onerror = () => reject(new Error("Network error during upload"));
+      xhr.send(file);
+    });
+  }
+
+  async function onUploadFile() {
+    setErr("");
+    setInfo("");
+    const file = fileRef.current?.files?.[0];
+    if (!id || !file) {
+      setErr("Choose a file first.");
+      return;
+    }
+    setBusy(true);
+    setPct(0);
     try {
-      setActioning(true); setError("");
-      // backend returns updated ClaimDetailDto
-      const updated = await advance(id);
-      setClaim(updated);
-      onChanged?.(); // reflect new stage in list/KPIs
-    } catch (e) {
-      setError(e?.message ?? "Advance failed");
-    } finally {
-      setActioning(false);
-    }
-  };
+      const { key, uploadUrl } = await getDocUploadUrl(id, {
+        fileName: file.name,
+        contentType: file.type,
+        size: file.size,
+      });
 
-  const onDocKeyDown = (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      onAddDoc();
+      await putToS3WithProgress(uploadUrl, file);
+
+      await confirmDocUpload(id, {
+        key,
+        fileName: file.name,
+        contentType: file.type,
+        size: file.size,
+      });
+
+      if (fileRef.current) fileRef.current.value = "";
+      await reloadDetail();
+      onChanged?.();
+      setInfo("Document uploaded.");
+    } catch (e) {
+      setErr(e?.message || "Upload failed.");
+      console.error(e);
+    } finally {
+      setBusy(false);
+      setPct(0);
     }
-  };
+  }
+
+  // After all hooks are declared, it's safe to conditionally render:
+  if (!id) return null;
 
   return (
-    <div className={`drawer ${id ? "open" : ""}`}>
-      <div className="drawer-header">
+    <div
+      style={{
+        position: "fixed",
+        top: 0,
+        right: 0,
+        width: "min(440px, 95vw)",
+        height: "100vh",
+        background: "#fff",
+        borderLeft: "1px solid #e5e7eb",
+        boxShadow: "0 10px 30px rgba(0,0,0,.18)",
+        zIndex: 2147483647,
+        overflowY: "auto",
+        padding: 16,
+      }}
+      role="dialog"
+      aria-modal="true"
+    >
+      {/* Header */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
         <div>
-          <div style={{ fontWeight: 800 }}>Claim detail</div>
-          {claim && <div className="meta">{claim.policyHolder} • {claim.policyNumber}</div>}
+          <div style={{ fontSize: 18, fontWeight: 700 }}>
+            {detail?.policyHolder || "Claim"}
+          </div>
+          {stage && (
+            <span
+              style={{
+                display: "inline-block",
+                marginTop: 6,
+                padding: "2px 10px",
+                borderRadius: 999,
+                background: "#eef2ff",
+                color: "#4f46e5",
+                fontSize: 12,
+              }}
+            >
+              {stage}
+            </span>
+          )}
         </div>
-        <button className="btn ghost" onClick={onClose}>Close</button>
+        <div>
+          <button className="btn ghost" onClick={reloadDetail} disabled={loading}>
+            ⟳
+          </button>
+          <button className="btn ghost" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
       </div>
 
-      <div className="drawer-body">
-        {loading && <div className="meta">Loading...</div>}
-        {!loading && error && <div className="meta" style={{ color: "#b91c1c" }}>⚠ {error}</div>}
-        {!loading && !error && !claim && <div className="meta">Select a claim to view details.</div>}
-
-        {!loading && !error && claim && (
-          <>
-            <div className="meta" style={{ marginBottom: 6 }}>
-              Stage: <b>{claim.stage}</b>
-            </div>
-            <div className="progress" style={{ marginBottom: 8 }}>
-              <div style={{ width: `${pct(claim.stage)}%` }} />
-            </div>
-
-            {typeof claim.fraudScore === "number" && (
-              <div className="meta" style={{ marginBottom: 10 }}>
-                Fraud risk score: <b>{claim.fraudScore.toFixed(2)}</b> (0 low – 1 high)
-              </div>
-            )}
-
-            <h3 style={{ margin: "16px 0 8px" }}>Documents</h3>
-            <ul style={{ paddingLeft: 18 }}>
-              {(claim.documents ?? []).map((d, i) => (
-                <li key={i}>{typeof d === "string" ? d : (d?.name ?? "")}</li>
-              ))}
-            </ul>
-            <div className="stack" style={{ marginTop: 8 }}>
-              <input
-                className="input"
-                placeholder="e.g. ClaimForm.pdf"
-                value={doc}
-                onChange={(e) => setDoc(e.target.value)}
-                onKeyDown={onDocKeyDown}
+      {/* Progress */}
+      <div className="card" style={{ marginTop: 12, padding: 12 }}>
+        <div className="kpi-title" style={{ marginBottom: 8 }}>Progress</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {STAGES.map((s, i) => (
+            <div key={s} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: 999,
+                  background: i <= currentIndex ? "#3b82f6" : "#d1d5db",
+                }}
+                title={s}
               />
-              <button
-                className="btn ghost"
-                onClick={onAddDoc}
-                disabled={!doc.trim() || actioning}
-                title={!doc.trim() ? "Enter a document name" : "Add document"}
-              >
-                {actioning ? "Working..." : "Add Doc"}
-              </button>
+              {i < STAGES.length - 1 && (
+                <div
+                  style={{
+                    width: 28,
+                    height: 2,
+                    background: i < currentIndex ? "#3b82f6" : "#e5e7eb",
+                  }}
+                />
+              )}
             </div>
+          ))}
+        </div>
+      </div>
 
-            <div className="stack" style={{ marginTop: 14 }}>
-              <button className="btn primary" onClick={onAdvance} disabled={actioning}>
-                {actioning ? "Advancing..." : "Advance Stage"}
-              </button>
-              <div className="meta">
-                Status: <b>{claim.status}</b> • Updated: {new Date(claim.lastUpdatedUtc).toLocaleString()}
-              </div>
-            </div>
+      {/* Alerts */}
+      {detail?.stage === "CaseClosure" && (
+        <div style={{ marginTop: 12, background: "#fee2e2", color: "#991b1b", padding: 10, borderRadius: 10 }}>
+          Already closed.
+        </div>
+      )}
+      {err && (
+        <div style={{ marginTop: 12, background: "#fee2e2", color: "#991b1b", padding: 10, borderRadius: 10 }}>
+          {err}
+        </div>
+      )}
+      {info && (
+        <div style={{ marginTop: 12, background: "#ecfeff", color: "#0e7490", padding: 10, borderRadius: 10 }}>
+          {info}
+        </div>
+      )}
 
-            <h3 style={{ margin: "16px 0 8px" }}>History</h3>
-            {(!claim.history || claim.history.length === 0) ? (
-              <div className="meta">No transitions yet.</div>
-            ) : (
-              <ol style={{ paddingLeft: 18 }}>
-                {claim.history.map((h, i) => (
-                  <li key={i}>
-                    {new Date(h.atUtc).toLocaleString()} — {h.from} → {h.to} — {h.note}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </>
+      {/* Actions */}
+      <div className="card" style={{ marginTop: 12, padding: 12 }}>
+        <div className="kpi-title" style={{ marginBottom: 8 }}>Actions</div>
+        <button
+          className="btn primary"
+          onClick={onAdvance}
+          disabled={busy || loading || detail?.stage === "CaseClosure"}
+        >
+          Advance Stage
+        </button>
+        {needsTwoDocs && (
+          <div style={{ marginTop: 8, color: "#b45309" }}>
+            ⚠️ Need at least <b>2 documents</b> before leaving <b>Document Collection</b>.
+          </div>
+        )}
+      </div>
+
+      {/* Documents */}
+      <div className="card" style={{ marginTop: 12, padding: 12 }}>
+        <div className="kpi-title" style={{ marginBottom: 8 }}>Documents</div>
+        {docs.length === 0 ? (
+          <div>No documents yet.</div>
+        ) : (
+          <ul style={{ marginTop: 6 }}>
+            {docs.map((d, i) => {
+              const k = d?.id ?? d?.s3Key ?? `${d?.name ?? "doc"}-${i}`;
+              return (
+                <li key={k}>
+                  {d?.name || "(unnamed)"}{" "}
+                  <span style={{ color: "#6b7280" }}>
+                    {d?.contentType ? `• ${d.contentType}` : ""}
+                    {typeof d?.size === "number" ? ` • ${d.size} bytes` : ""}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 10 }}>
+          <input ref={fileRef} type="file" />
+          <button className="btn primary" onClick={onUploadFile} disabled={busy || loading}>
+            {busy ? "Uploading…" : "Upload"}
+          </button>
+        </div>
+
+        {busy && (
+          <div
+            style={{
+              marginTop: 10,
+              width: "100%",
+              height: 8,
+              background: "#eef2ff",
+              borderRadius: 999,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: `${pct}%`,
+                height: "100%",
+                background: "#3b82f6",
+                transition: "width 120ms linear",
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* History */}
+      <div className="card" style={{ marginTop: 12, padding: 12 }}>
+        <div className="kpi-title" style={{ marginBottom: 8 }}>Stage history</div>
+        {!(detail?.history?.length > 0) ? (
+          <div className="text-muted">No transitions yet.</div>
+        ) : (
+          <ul>
+            {detail.history.map((h, i) => {
+              const k = h?.id ?? `${h?.from ?? ""}-${h?.to ?? ""}-${h?.atUtc ?? i}`;
+              return (
+                <li key={k}>
+                  {String(h.from)} → {String(h.to)} •{" "}
+                  {h?.atUtc ? new Date(h.atUtc).toLocaleString() : ""}
+                  {h?.note ? ` • ${h.note}` : ""}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
     </div>
