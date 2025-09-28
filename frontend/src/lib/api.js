@@ -49,7 +49,7 @@ export function searchClaims({ q = "", stage = "", page = 1, pageSize = 10 }) {
   return http("GET", `/claims/search?${params.toString()}`);
 }
 
- export function getDocUploadUrl(claimId, { fileName, contentType, size }) {
+export function getDocUploadUrl(claimId, { fileName, contentType, size }) {
   return http("POST", `/claims/${claimId}/documents/upload-url`, {
     fileName,
     contentType: contentType || "application/octet-stream",
@@ -89,7 +89,11 @@ export function getStageBreakdown() {
   return http("GET", `/analytics/stages`);
 }
 
-// GET /api/analytics/cycletime
-export function getCycleTimes() {
-  return http("GET", `/analytics/cycletime`);
+// GET /api/analytics/cycletime?from=YYYY-MM-DD&to=YYYY-MM-DD
+export function getCycleTimes(from, to) {
+  const qs = new URLSearchParams();
+  if (from) qs.set("from", from);
+  if (to) qs.set("to", to);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return http("GET", `/analytics/cycletime${suffix}`);
 }

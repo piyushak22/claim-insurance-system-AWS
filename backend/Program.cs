@@ -1,6 +1,7 @@
 // Program.cs
 using System.Reflection;
 using System.Text.Json.Serialization;
+using System.Collections.Generic;
 using ClaimsApi.Data;       // DbContext
 using ClaimsApi.Models;     // Claim, ClaimStage
 using ClaimsApi.Services;   // IWorkflowService, WorkflowService
@@ -132,6 +133,58 @@ using (var scope = app.Services.CreateScope())
         );
         db.SaveChanges();
     }
+
+    const int targetSampleClaims = 250;
+    var currentCount = db.Claims.Count();
+    if (app.Environment.IsDevelopment() && currentCount < targetSampleClaims)
+    {
+        var stages = Enum.GetValues<ClaimStage>();
+        var firstNames = new[] { "Alex", "Taylor", "Jordan", "Riley", "Morgan", "Avery", "Jamie", "Casey", "Rowan", "Skyler", "Harper", "Phoenix" };
+        var lastNames = new[] { "Patel", "Garcia", "Nguyen", "Smith", "Khan", "Okafor", "Ibrahim", "Chen", "Lopez", "Dubois", "Silva", "Nakamura", "Ivanov" };
+
+        for (int i = currentCount; i < targetSampleClaims; i++)
+        {
+            var created = DateTime.UtcNow.Date.AddDays(-rnd.Next(0, 365)).AddHours(rnd.Next(0, 24));
+            var stage = stages[rnd.Next(stages.Length)];
+            var holder = $"{firstNames[rnd.Next(firstNames.Length)]} {lastNames[rnd.Next(lastNames.Length)]}";
+            var policy = $"DEMO-{i + 1000:00000}";
+
+            var claim = new Claim
+            {
+                PolicyHolder = holder,
+                PolicyNumber = policy,
+                Stage = stage,
+                Status = stage is ClaimStage.CaseClosure or ClaimStage.SettlementProcessing ? "Closed" : "Open",
+                CreatedAt = created,
+                LastUpdatedUtc = created.AddHours(rnd.Next(8, 240)),
+                FraudScore = stage == ClaimStage.FraudCheck ? (decimal)Math.Round(rnd.NextDouble() * 0.8 + 0.1, 2) : null
+            };
+
+            if (claim.LastUpdatedUtc < claim.CreatedAt)
+                claim.LastUpdatedUtc = claim.CreatedAt.AddHours(1);
+
+            if (stage is ClaimStage.SettlementProcessing or ClaimStage.CaseClosure)
+            {
+                var close = claim.CreatedAt.AddDays(rnd.Next(2, 60));
+                if (close > DateTime.UtcNow)
+                    close = DateTime.UtcNow.AddDays(-rnd.Next(0, 3));
+                claim.ClosedAt = close;
+                claim.LastUpdatedUtc = close.AddHours(rnd.Next(1, 36));
+            }
+
+            if (claim.LastUpdatedUtc > DateTime.UtcNow)
+                claim.LastUpdatedUtc = DateTime.UtcNow.AddMinutes(-rnd.Next(10, 600));
+
+            db.Claims.Add(claim);
+        }
+
+        db.SaveChanges();
+    }
 }
 
 app.Run();
+
+
+
+
+
